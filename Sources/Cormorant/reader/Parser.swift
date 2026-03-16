@@ -16,6 +16,7 @@ private enum NextFormTreatment {
   // This enum describes several special reader forms that affect the parsing of the form that follows immediately
   // afterwards. For example, something like '(1 2 3) should expand to (quote (1 2 3)).
   case none           // No special treatment
+  case passThroughTaggedLiteral
   case varForm
   case deref
   case quote          // Wrap next form with (quote)
@@ -56,7 +57,7 @@ private func collect(tokens: [LexToken], idx: inout Int, type: TokenCollectionTy
     idx = i
     let currentToken = tokens[i]
     switch currentToken {
-    case let x where x.isA(.leftParentheses) && type == .List:
+    case let x where (x.isA(.leftParentheses) || x.isA(.hashLeftParentheses)) && type == .List:
       count += 1
       buffer.append(currentToken)
     case let x where x.isA(.rightParentheses) && type == .List:
@@ -90,6 +91,36 @@ private func collect(tokens: [LexToken], idx: inout Int, type: TokenCollectionTy
   return count == 0 ? .Just(buffer) : .Error(ReadError(.MismatchedDelimiterError))
 }
 
+/// Collect the body tokens inside an anonymous function literal introduced by #( ... ).
+private func collectHashParentheses(tokens: [LexToken], idx: inout Int) -> ReadOptional<[LexToken]> {
+  guard tokens[idx].isA(.hashLeftParentheses) else {
+    return .Error(ReadError(.BadStartTokenError))
+  }
+
+  var depth = 1
+  var buffer: [LexToken] = []
+  for i in (idx + 1)..<tokens.count {
+    idx = i
+    let currentToken = tokens[i]
+    switch currentToken {
+    case let x where x.isA(.leftParentheses) || x.isA(.hashLeftParentheses):
+      depth += 1
+      buffer.append(currentToken)
+    case let x where x.isA(.rightParentheses):
+      depth -= 1
+      if depth > 0 {
+        buffer.append(currentToken)
+      }
+    default:
+      buffer.append(currentToken)
+    }
+    if depth == 0 {
+      break
+    }
+  }
+  return depth == 0 ? .Just(buffer) : .Error(ReadError(.MismatchedDelimiterError))
+}
+
 /// Given a value used as a reader-conditional feature key, return its canonical feature name if valid.
 private func readerConditionalFeatureName(from value: Value, _ ctx: Context) -> String? {
   switch value {
@@ -102,32 +133,66 @@ private func readerConditionalFeatureName(from value: Value, _ ctx: Context) -> 
   }
 }
 
-/// Given key/value pairs from a reader-conditional payload, pick the active host branch.
-private func selectReaderConditionalBranch(_ forms: [Value], _ ctx: Context) -> ReadOptional<Value?> {
-  guard forms.count % 2 == 0 else {
-    return .Error(ReadError(.MapKeyValueMismatchError))
+/// Collect the lexical tokens comprising the next reader form and advance idx to the token after it.
+private func collectNextFormTokens(in tokens: [LexToken], idx: inout Int) -> ReadOptional<[LexToken]> {
+  let start = idx
+  switch discardNextForm(in: tokens, idx: &idx) {
+  case .Just:
+    return .Just(Array(tokens[start..<idx]))
+  case let .Error(err):
+    return .Error(err)
   }
+}
 
-  var defaultBranch : Value? = nil
-  var i = 0
-  while i < forms.count {
-    guard let featureName = readerConditionalFeatureName(from: forms[i], ctx) else {
+/// Given raw key/value reader-conditional branches, pick and parse the active host branch only.
+private func selectReaderConditionalBranch(tokens: [LexToken], _ ctx: Context) -> ReadOptional<Value?> {
+  var defaultBranchTokens: [LexToken]? = nil
+  var cursor = 0
+
+  while cursor < tokens.count {
+    let featureTokens: [LexToken]
+    switch collectNextFormTokens(in: tokens, idx: &cursor) {
+    case let .Just(collected):
+      featureTokens = collected
+    case let .Error(err):
+      return .Error(err)
+    }
+
+    guard cursor < tokens.count else {
+      return .Error(ReadError(.MapKeyValueMismatchError))
+    }
+
+    let branchTokens: [LexToken]
+    switch collectNextFormTokens(in: tokens, idx: &cursor) {
+    case let .Just(collected):
+      branchTokens = collected
+    case let .Error(err):
+      return .Error(err)
+    }
+
+    let featureValue: Value
+    switch parse(tokens: featureTokens, ctx) {
+    case let .Just(parsed):
+      featureValue = parsed
+    case let .Error(err):
+      return .Error(err)
+    }
+
+    guard let featureName = readerConditionalFeatureName(from: featureValue, ctx) else {
       return .Error(ReadError(.InvalidDispatchMacroError))
     }
 
-    let form = forms[i + 1]
     if readerConditionalHostFeatures.contains(featureName) {
-      return .Just(form)
-    }
-    if featureName == readerConditionalDefaultFeature && defaultBranch == nil {
-      defaultBranch = form
+      return parse(tokens: branchTokens, ctx).then { .Just($0) }
     }
 
-    i += 2
+    if featureName == readerConditionalDefaultFeature && defaultBranchTokens == nil {
+      defaultBranchTokens = branchTokens
+    }
   }
 
-  if let defaultBranch = defaultBranch {
-    return .Just(defaultBranch)
+  if let defaultBranchTokens = defaultBranchTokens {
+    return parse(tokens: defaultBranchTokens, ctx).then { .Just($0) }
   }
   return .Just(nil)
 }
@@ -145,8 +210,129 @@ private func parseReaderConditional(tokens: [LexToken], idx: inout Int, _ ctx: C
   var conditionalEnd = conditionalStart
   return collect(tokens: tokens, idx: &conditionalEnd, type: .List).then { conditionalTokens in
     idx = conditionalEnd
-    return process(tokens: conditionalTokens, ctx).then {
-      selectReaderConditionalBranch($0, ctx)
+    return selectReaderConditionalBranch(tokens: conditionalTokens, ctx)
+  }
+}
+
+private struct AnonymousFnRewriteState {
+  var positionalSymbols: [Int : InternedSymbol] = [:]
+  var maxPositionalIndex = 0
+  var variadicSymbol: InternedSymbol?
+
+  mutating func symbol(forPositional index: Int, _ ctx: Context) -> InternedSymbol {
+    precondition(index > 0, "anonymous function placeholders are 1-indexed")
+    maxPositionalIndex = max(maxPositionalIndex, index)
+    if let existing = positionalSymbols[index] {
+      return existing
+    }
+    let created = ctx.ivs.produceGensym(prefix: "p\(index)__", suffix: "__auto__")
+    positionalSymbols[index] = created
+    return created
+  }
+
+  mutating func symbolForVariadic(_ ctx: Context) -> InternedSymbol {
+    if let existing = variadicSymbol {
+      return existing
+    }
+    let created = ctx.ivs.produceGensym(prefix: "rest__", suffix: "__auto__")
+    variadicSymbol = created
+    return created
+  }
+}
+
+private func anonymousFnPlaceholderIndex(for symbol: InternedSymbol, _ ctx: Context) -> Int? {
+  guard symbol.isUnqualified else {
+    return nil
+  }
+  let name = symbol.nameComponent(ctx)
+  if name == "%" {
+    return 1
+  }
+  guard name.first == "%" else {
+    return nil
+  }
+  let suffix = String(name.dropFirst())
+  guard !suffix.isEmpty, let value = Int(suffix), value > 0 else {
+    return nil
+  }
+  return value
+}
+
+private func rewriteAnonymousFnPlaceholders(
+  in value: Value,
+  state: inout AnonymousFnRewriteState,
+  _ ctx: Context
+) -> Value {
+  switch value {
+  case let .symbol(symbol):
+    if symbol.isUnqualified && symbol.nameComponent(ctx) == "%&" {
+      return .symbol(state.symbolForVariadic(ctx))
+    }
+    if let placeholderIndex = anonymousFnPlaceholderIndex(for: symbol, ctx) {
+      return .symbol(state.symbol(forPositional: placeholderIndex, ctx))
+    }
+    return value
+  case let .seq(seq):
+    var items: [Value] = []
+    for item in SeqIterator(seq) {
+      switch item {
+      case let .Just(nextValue):
+        items.append(rewriteAnonymousFnPlaceholders(in: nextValue, state: &state, ctx))
+      case .Error:
+        internalError("All sequences created by the parser should be contiguous lists")
+      }
+    }
+    return .seq(sequence(fromItems: items))
+  case let .vector(vector):
+    return .vector(vector.map { rewriteAnonymousFnPlaceholders(in: $0, state: &state, ctx) })
+  case let .map(map):
+    var rewritten: MapType = [:]
+    for (key, item) in map {
+      let rewrittenKey = rewriteAnonymousFnPlaceholders(in: key, state: &state, ctx)
+      let rewrittenValue = rewriteAnonymousFnPlaceholders(in: item, state: &state, ctx)
+      rewritten[rewrittenKey] = rewrittenValue
+    }
+    return .map(rewritten)
+  case let .set(set):
+    var rewritten = SetType()
+    for item in set {
+      _ = rewritten.insert(rewriteAnonymousFnPlaceholders(in: item, state: &state, ctx))
+    }
+    return .set(rewritten)
+  case let .readerMacroForm(readerMacro):
+    let rewrittenForm = rewriteAnonymousFnPlaceholders(in: readerMacro.form, state: &state, ctx)
+    return .readerMacroForm(ReaderMacro(type: readerMacro.type, form: rewrittenForm))
+  default:
+    return value
+  }
+}
+
+/// Rewrite #( ... ) into a normal (fn [args] body) form using generated parameter symbols.
+private func anonymousFunction(with tokens: ReadOptional<[LexToken]>, _ ctx: Context) -> ReadOptional<Value> {
+  return tokens.then { tokens in
+    return process(tokens: tokens, ctx).then { processedForms in
+      guard !processedForms.isEmpty else {
+        return .Error(ReadError(.InvalidDispatchMacroError))
+      }
+
+      var state = AnonymousFnRewriteState()
+      let rewrittenForms = processedForms.map { rewriteAnonymousFnPlaceholders(in: $0, state: &state, ctx) }
+
+      var parameters: [Value] = []
+      if state.maxPositionalIndex > 0 {
+        for index in 1...state.maxPositionalIndex {
+          parameters.append(.symbol(state.symbol(forPositional: index, ctx)))
+        }
+      }
+      if state.variadicSymbol != nil {
+        parameters.append(.symbol(InternedSymbol("&", ivs: ctx.ivs)))
+        parameters.append(.symbol(state.symbolForVariadic(ctx)))
+      }
+
+      let body: Value = rewrittenForms.count == 1
+        ? rewrittenForms[0]
+        : .seq(sequence(fromItems: rewrittenForms))
+      return .Just(.seq(sequence(FN, .vector(parameters), body)))
     }
   }
 }
@@ -195,6 +381,9 @@ private func discardNextForm(in tokens: [LexToken], idx: inout Int) -> ReadOptio
       idx = collectionEnd + 1
       return .Just(())
     }
+  case let t where t.isA(.hashJs):
+    idx += 1
+    return discardNextForm(in: tokens, idx: &idx)
   case let t where t.isA(.hashLeftParentheses):
     return skipHashCollection(openings: [.leftParentheses, .hashLeftParentheses], closing: .rightParentheses)
   case let t where t.isA(.hashLeftBrace):
@@ -228,6 +417,8 @@ private func wrappedConsItem(_ item: Value, _ wrapStack: inout [NextFormTreatmen
   let wrappedItem : Value
   switch wrapType {
   case .none:
+    wrappedItem = item
+  case .passThroughTaggedLiteral:
     wrappedItem = item
   case .varForm:
     wrappedItem = .seq(sequence(VAR, item))
@@ -353,9 +544,14 @@ private func process(tokens: [LexToken], _ ctx: Context) -> ReadOptional<[Value]
         case let .Just(set): buffer.append(wrappedConsItem(.set(set), &wrapStack))
         case let .Error(f): return .Error(f)
         }
+      case .hashJs:
+        wrapStack.append(.passThroughTaggedLiteral)
       case .hashLeftParentheses:
-        // TODO: Implement support for all of these
-        return .Error(ReadError(.UnimplementedFeatureError))
+        let anonymousFn = anonymousFunction(with: collectHashParentheses(tokens: tokens, idx: &idx), ctx)
+        switch anonymousFn {
+        case let .Just(function): buffer.append(wrappedConsItem(function, &wrapStack))
+        case let .Error(f): return .Error(f)
+        }
       }
     case .nilToken:
       buffer.append(wrappedConsItem(.nilValue, &wrapStack))
@@ -531,9 +727,15 @@ func parse(tokens: [LexToken], _ ctx: Context) -> ReadOptional<Value> {
       }
     case .hashLeftBrace:
       return set(with: collect(tokens: tokens, idx: &index, type: .Set), ctx).then { .Just(.set($0)) }
+    case .hashJs:
+      if tokens.count > 1 {
+        var restTokens = tokens
+        restTokens.remove(at: 0)
+        return parse(tokens: restTokens, ctx)
+      }
+      return .Error(ReadError(.MismatchedReaderMacroError))
     case .hashLeftParentheses:
-      // TODO: Implement support for all of these
-      return .Error(ReadError(.UnimplementedFeatureError))
+      return anonymousFunction(with: collectHashParentheses(tokens: tokens, idx: &index), ctx)
     }
   case .nilToken:
     return .Just(.nilValue)

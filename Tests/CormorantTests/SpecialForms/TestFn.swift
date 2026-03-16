@@ -67,6 +67,14 @@ class TestFn : InterpreterTest {
     expectThat("((fn [a a a] a) true \"foobar\" 1523)", shouldEvalTo: 1523)
   }
 
+  /// #( ... ) should behave like an anonymous function literal.
+  func testAnonymousFunctionReader() {
+    expectThat("(#(.+ % 1) 41)", shouldEvalTo: 42)
+    expectThat("(#(.+ %1 %2) 10 11)", shouldEvalTo: 21)
+    expectThat("(#(.count %&) 1 2 3)", shouldEvalTo: 3)
+    expectThat("(let [f #(.+ %2 1)] (f 10 41))", shouldEvalTo: 42)
+  }
+
   /// fn should reject being invoked with an argument vector that doesn't contain symbols.
   func testArgVectorInvalidTypes() {
     expectInvalidArgumentErrorFrom("(fn [a nil c])")

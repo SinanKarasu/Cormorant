@@ -27,6 +27,7 @@ enum SyntaxToken {
   case hashUnderscore             // hash-underscore '#_'
   case hashQuestion               // hash-question '#?'
   case hashQuestionAt             // hash-question-at '#?@'
+  case hashJs                     // tagged literal '#js'
 }
 
 /// Tokens that come out of the lex() function, intended as input to the parser.
@@ -383,11 +384,29 @@ private struct Lexer {
       }
       index = afterQuestion
       return .Just(.syntax(.hashQuestion))
+    case "j":           // Tagged literal #js
+      return consumeJsTaggedLiteral(in: str, index: &index)
     case "#":           // Symbolic values (##Inf, ##-Inf, ##NaN)
       return consumeSymbolicValue(in: str, index: &index)
     default:
       return .Error(ReadError(.InvalidDispatchMacroError))
     }
+  }
+
+  /// Given a string and a start index which points to a '#' in the string, consume a supported tagged literal token.
+  static func consumeJsTaggedLiteral(in str: String, index: inout String.Index) -> ReadOptional<RawLexToken> {
+    var current = str.index(after: index)
+    while current < str.endIndex && !hashLiteralTerminatesToken(str[current]) {
+      str.formIndex(after: &current)
+    }
+
+    let token = String(str[str.index(after: index)..<current])
+    guard token == "js" else {
+      return .Error(ReadError(.InvalidDispatchMacroError))
+    }
+
+    index = current
+    return .Just(.syntax(.hashJs))
   }
 
   /// Given a string and a start index which points to the first '#' in a symbolic value literal, consume the full

@@ -7,6 +7,7 @@
 //
 
 import Foundation
+import XCTest
 @testable import Cormorant
 
 /// Test the '.read-string' built-in function.
@@ -122,6 +123,7 @@ class TestReadStringBuiltin : InterpreterTest {
   func testReaderConditional() {
     expectInputToReadString("#?(:clj 1 :cljs 2)", toEvalTo: 1)
     expectInputToReadString("#?(:cljs 2 :default 9)", toEvalTo: 9)
+    expectInputToReadString("#?(:clj 1 :cljs #js {:skipped true})", toEvalTo: 1)
   }
 
   /// .read-string should support #?@ by splicing a selected vector/list branch into the surrounding collection.
@@ -129,6 +131,31 @@ class TestReadStringBuiltin : InterpreterTest {
     let listSym = symbol("list")
     expectInputToReadString("(list #?@(:clj [1 2] :cljs [3 4]))",
                             toEvalTo: list(containing: .symbol(listSym), 1, 2))
+    expectInputToReadString("(list #?@(:clj [1 2] :cljs #js {:skipped true}))",
+                            toEvalTo: list(containing: .symbol(listSym), 1, 2))
+  }
+
+  /// .read-string should expand anonymous function reader literals.
+  func testAnonymousFunctionReader() {
+    guard let parsed = run(input: "(.read-string \"#(.+ % 1)\")") else {
+      return
+    }
+    guard case let .seq(fnForm) = parsed else {
+      XCTFail("expected .read-string to return a parsed fn form")
+      return
+    }
+    var items: [Value] = []
+    for item in SeqIterator(fnForm) {
+      switch item {
+      case let .Just(value):
+        items.append(value)
+      case .Error:
+        XCTFail("unexpected lazy sequence while inspecting read-string output")
+        return
+      }
+    }
+    XCTAssertEqual(items.count, 3)
+    XCTAssertEqual(items[0], Value.special(.Fn))
   }
 
   /// .read-string should reject non-string arguments.
