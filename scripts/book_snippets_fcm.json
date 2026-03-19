@@ -1,0 +1,74 @@
+[
+  {
+    "book": "FCM",
+    "chapter": "1.14",
+    "label": "raw-define-test-path",
+    "variant": "verbatim",
+    "source": "sicm-lulatex/InWork/chapter_014.tex",
+    "note": "Verbatim procedure definition from the free-particle chapter.",
+    "setup": [],
+    "loadRawEmmyEnv": false,
+    "form": "(define (test-path t)\n  (up (+ (* 'a t) 'a0) (+ (* 'b t) 'b0) (+ (* 'c t) 'c0)))"
+  },
+  {
+    "book": "FCM",
+    "chapter": "1.14",
+    "label": "translated-defn-test-path",
+    "variant": "cormorantized",
+    "source": "sicm-lulatex/InWork/chapter_014.tex",
+    "note": "A small syntax translation of the same snippet so we can separate reader/language gaps from library/runtime gaps.",
+    "setup": [],
+    "loadRawEmmyEnv": false,
+    "form": "(defn test-path [t]\n  (up (+ (* 'a t) 'a0) (+ (* 'b t) 'b0) (+ (* 'c t) 'c0)))"
+  },
+  {
+    "book": "FCM",
+    "chapter": "1.14",
+    "label": "translated-call-test-path-no-emmy",
+    "variant": "cormorantized",
+    "source": "sicm-lulatex/InWork/chapter_014.tex",
+    "note": "Call the translated function without loading Emmy so the first missing runtime surface shows up clearly.",
+    "setup": [
+      "(defn test-path [t]\n  (up (+ (* 'a t) 'a0) (+ (* 'b t) 'b0) (+ (* 'c t) 'c0)))"
+    ],
+    "loadRawEmmyEnv": false,
+    "form": "(test-path 't)"
+  },
+  {
+    "book": "FCM",
+    "chapter": "1.14",
+    "label": "translated-call-test-path-with-raw-emmy-env",
+    "variant": "cormorantized",
+    "source": "sicm-lulatex/InWork/chapter_014.tex",
+    "note": "The same translated call, but only after attempting to load raw emmy.env.",
+    "setup": [
+      "(defn test-path [t]\n  (up (+ (* 'a t) 'a0) (+ (* 'b t) 'b0) (+ (* 'c t) 'c0)))"
+    ],
+    "loadRawEmmyEnv": true,
+    "form": "(test-path 't)"
+  },
+  {
+    "book": "FCM",
+    "chapter": "1.14",
+    "label": "raw-lagrange-equations-residual",
+    "variant": "verbatim-plus-local-setup",
+    "source": "sicm-lulatex/InWork/chapter_014.tex",
+    "note": "Residual check from the same section, using a local translated test-path setup so the failure can move deeper than the raw define syntax.",
+    "setup": [
+      "(defn test-path [t]\n  (up (+ (* 'a t) 'a0) (+ (* 'b t) 'b0) (+ (* 'c t) 'c0)))"
+    ],
+    "loadRawEmmyEnv": true,
+    "form": "(((Lagrange-equations (L-free-particle 'm)) test-path) 't)"
+  },
+  {
+    "book": "FCM",
+    "chapter": "1.29",
+    "label": "raw-nested-define-central-rectangular",
+    "variant": "verbatim",
+    "source": "sicm-lulatex/InWork/chapter_029.tex",
+    "note": "Verbatim nested define from the Noether-integral discussion.",
+    "setup": [],
+    "loadRawEmmyEnv": false,
+    "form": "(define ((L-central-rectangular m U) state)\n  (let ((q (coordinate state))\n        (v (velocity state)))\n    (- (* 1/2 m (square v))\n       (U (sqrt (square q))))))"
+  }
+]
