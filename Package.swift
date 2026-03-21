@@ -5,17 +5,10 @@ import PackageDescription
 
 let package = Package(
     name: "Cormorant",
-    platforms: [
-        .macOS(.v14),
-    ],
     products: [
         .library(
             name: "Cormorant",
             targets: ["Cormorant"]
-        ),
-        .executable(
-            name: "CormorantDemo",
-            targets: ["CormorantDemo"]
         ),
     ],
     targets: [
@@ -24,10 +17,6 @@ let package = Package(
             resources: [
                 .copy("stdlib"),
             ]
-        ),
-        .executableTarget(
-            name: "CormorantDemo",
-            dependencies: ["Cormorant"]
         ),
         .testTarget(
             name: "CormorantTests",
